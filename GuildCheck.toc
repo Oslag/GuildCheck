@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: |cff2ed1b2Guild Check|r
+## Notes: Tracks everyone's rolls, what items they rolled on (via Gargul) and their average score, shared across your guild. Who's got the biggest numbers?
+## Author: You & the boys
+## Version: 1.5.0
+## OptionalDeps: Gargul
+## SavedVariables: GuildCheckDB
+## IconTexture: Interface\Icons\INV_Misc_Dice_02
+## AddonCompartmentFunc: GuildCheck_OnAddonCompartmentClick
+
+Core.lua
+UI.lua

@@ -1,0 +1,52 @@
+# Guild Check
+
+Tracks what your guild rolls on, who wins it, and everyone's average score. Built to run alongside
+[Gargul](https://www.curseforge.com/wow/addons/gargul) master loot roll-offs. Plain `/roll`s for fun get their own separate tab.
+
+## Install
+1. On this GitHub page, click the green **Code** button, then **Download ZIP**.
+2. Unzip it. You get a folder called `GuildCheck-main`.
+3. **Rename that folder to `GuildCheck`** (remove `-main`). WoW only loads an addon whose folder name matches
+   its `.toc` file, so with the wrong name it won't show up in your addon list.
+4. Move the `GuildCheck` folder into the `Interface/AddOns/` folder of your WoW Forever install
+   (next to the game's `Wow.exe`, e.g. `World of Warcraft/_forever_/Interface/AddOns/`).
+   You should end up with `.../Interface/AddOns/GuildCheck/GuildCheck.toc`.
+5. Restart WoW, or type `/reload` if you're already in game.
+
+Built for Interface 16001 (Forever 1.60.1). If it shows as out of date after a patch, tick "Load out of date AddOns".
+Everyone in the guild who wants to contribute should install it.
+
+## Use
+`/gc` (or `/guildcheck`) opens the window, which has four tabs. The first three only use Gargul roll-offs:
+- **Leaderboard** - average score, rolls, items rolled on, items won, best and worst. Click a header to sort
+  (click **Won** for who wins the most items). Click a player to see everything they rolled on.
+- **Items** - every item rolled off, how many rolled, the top roll and who won it. Click an item to see who rolled what.
+- **Rolls** - every roll, newest first, with its item and type (MS, OS, ...).
+
+- **Fun rolls** - scores for every `/roll` made outside a Gargul roll-off, kept apart from the rest.
+  **Show rolls** lists them one by one.
+
+The top-right button switches the time period.
+
+Other commands:
+- `/gc items` - open the Items tab
+- `/gc fun` - open the Fun rolls tab
+- `/gc announce` - post the top 5 to raid/party/guild chat (`/gc announce wins`, `score` or `fun` to choose)
+- `/gc sync` - ask guildmates for the rolls they have
+- `/gc min 5` - hide players with fewer than 5 rolls
+- `/gc alerts` - toggle the winner message after your group does a fun roll-off
+- `/gc guildonly` - toggle recording rolls from people outside the guild
+- `/gc reset` - wipe all data
+
+## How item tracking works
+- While Gargul runs a roll-off, every `/roll` is saved with that item. When the item is awarded in Gargul, that
+  player's roll is marked as won. Undoing or changing the award in Gargul updates it.
+- At least one person in the raid needs both Gargul and Guild Check. The rest get the item info from them.
+- **Average score** is on a 1-100 scale. Off-spec rolls (1-99) are stretched to the same scale so they count fairly.
+- Items handed out without the winner rolling don't count as wins.
+- Rolls recorded by versions without item tracking have no item attached, so they show under Fun rolls.
+
+## How sharing works
+WoW only shows a `/roll` to people nearby or in your group. Each copy of the addon records the rolls it sees
+and sends them to the guild over a hidden addon channel, so everyone running it ends up with the same list.
+When you log in, it asks the guild for rolls you missed while offline.
