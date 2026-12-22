@@ -5,13 +5,11 @@ Tracks what your guild rolls on, who wins it, and everyone's average score. Buil
 
 ## Install
 1. On this GitHub page, click the green **Code** button, then **Download ZIP**.
-2. Unzip it. You get a folder called `GuildCheck-main`.
-3. **Rename that folder to `GuildCheck`** (remove `-main`). WoW only loads an addon whose folder name matches
-   its `.toc` file, so with the wrong name it won't show up in your addon list.
-4. Move the `GuildCheck` folder into the `Interface/AddOns/` folder of your WoW Forever install
+2. Unzip it and open the `GuildCheck-main` folder. Inside is a folder called `GuildCheck`.
+3. Move that inner `GuildCheck` folder into the `Interface/AddOns/` folder of your WoW Forever install
    (next to the game's `Wow.exe`, e.g. `World of Warcraft/_forever_/Interface/AddOns/`).
    You should end up with `.../Interface/AddOns/GuildCheck/GuildCheck.toc`.
-5. Restart WoW, or type `/reload` if you're already in game.
+4. Restart WoW, or type `/reload` if you're already in game.
 
 Built for Interface 16001 (Forever 1.60.1). If it shows as out of date after a patch, tick "Load out of date AddOns".
 Everyone in the guild who wants to contribute should install it.
