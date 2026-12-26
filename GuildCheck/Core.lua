@@ -506,6 +506,84 @@ local function GargulRollOff()
   return cur
 end
 
+-- Backup: read the loot master's Gargul chat announcements, "{rt3} Gargul : You have 20 seconds
+-- to roll on [item]". Works when our own Gargul is missing, outdated or didn't get the start signal.
+-- The loot master's language decides the wording, so all of Gargul's translations are listed.
+local CHAT_START = {
+  "You have %s seconds to roll on %s",
+  "Du hast %s Sekunden, um auf %s zu würfeln",
+  "你有 %s 秒时间对 %s Roll点",
+  "Tienes %s segundos para tirar por %s",
+  "Tu as %s secondes pour roll sur %s",
+  "Hai %s secondi per tirare su %s",
+  "%s 주사위를 굴릴 시간은 %s초입니다",
+  "Você tem %s segundos para rolar em %s",
+  "У тебя %s сек., чтобы кинуть ролл на %s",
+  "你有 %s 秒對 %s 擲骰",
+}
+local CHAT_STOP = {
+  "Stop your rolls!",
+  "Nicht mehr würfeln!",
+  "停止Roll点！",
+  "¡Detened las tiradas!",
+  "Arrêtez vos rolls !",
+  "Fermate i tiri!",
+  "주사위를 멈추세요!",
+  "Parem as rolagens!",
+  "Хватит роллить!",
+  "停止擲骰！",
+}
+-- With a price first: the plain wording would swallow "for 10 points" into the name.
+local CHAT_AWARD = {
+  "%s was awarded to %s for %s. Congrats!",
+  "%s wurde an %s vergeben, für %s. Glückwunsch!",
+  "%s 已分配给 %s，价格 %s。恭喜！",
+  "%s se adjudicó a %s por %s. ¡Enhorabuena!",
+  "%s a été attribué à %s pour %s. Félicitations !",
+  "%s è stato assegnato a %s per %s. Complimenti!",
+  "%s을(를) %s님에게 %s에 분배했습니다. 축하합니다!",
+  "%s foi entregue a %s por %s. Parabéns!",
+  "%s достаётся %s за %s. Поздравляю!",
+  "%s 分配給 %s，價格 %s。恭喜！",
+  "%s was awarded to %s. Congrats!",
+  "%s wurde an %s vergeben. Glückwunsch!",
+  "%s 已分配给 %s。恭喜！",
+  "%s se adjudicó a %s. ¡Enhorabuena!",
+  "%s a été attribué à %s. Félicitations !",
+  "%s è stato assegnato a %s. Complimenti!",
+  "%s을(를) %s님에게 분배했습니다. 축하합니다!",
+  "%s foi entregue a %s. Parabéns!",
+  "%s достаётся %s. Поздравляю!",
+  "%s 分配給 %s。恭喜！",
+}
+
+-- Templates to patterns. The item link is swapped for \1 before matching.
+local function ToPattern(template)
+  return (template:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.-)"))
+end
+for _, list in ipairs({ CHAT_START, CHAT_STOP, CHAT_AWARD }) do
+  for i, template in ipairs(list) do list[i] = "^" .. ToPattern(template) end
+end
+
+local CHAT_LEEWAY = 3     -- seconds a roll may arrive after the timer ran out
+local DEFAULT_BRACKETS = { { "MS", 1, 100 }, { "OS", 1, 99 } }  -- Gargul's defaults
+local chatRollOff         -- { itemID, SupportedRolls, sender, ends }
+local lastSeen            -- for /gc status
+
+local function ChatRollOff()
+  if chatRollOff and GetTime() <= chatRollOff.ends then return chatRollOff end
+  chatRollOff = nil
+end
+
+local function CurrentRollOff()
+  local cur = GargulRollOff()
+  if cur then
+    lastSeen = { item = tonumber(cur.itemID), how = "your Gargul", t = GetServerTime() }
+    return cur
+  end
+  return ChatRollOff()
+end
+
 local function BracketFor(cur, lo, hi)
   if type(cur.SupportedRolls) ~= "table" then return nil end
   for _, b in pairs(cur.SupportedRolls) do
@@ -545,14 +623,81 @@ local function FindAwardRoll(award, won)
   return best
 end
 
-local function OnAwarded(_, award)
-  if type(award) ~= "table" or not db then return end
-  local key = award.checksum
+-- The same award can reach us twice: from our own Gargul and from the chat announcement.
+local AWARD_ECHO = 30     -- seconds within which the two are the same award
+local recentAwards = {}   -- { id, name, at, chat, roll }
+
+local function TakeEcho(id, name, fromChat)
+  local now = GetTime()
+  for i = #recentAwards, 1, -1 do
+    local a = recentAwards[i]
+    if now - a.at > AWARD_ECHO then
+      table.remove(recentAwards, i)
+    elseif a.id == id and a.chat ~= fromChat and SamePlayer(a.name, name) then
+      return table.remove(recentAwards, i)
+    end
+  end
+end
+
+local function HandleAward(award, fromChat)
+  local id, name, key = tonumber(award.itemID), award.awardedTo, award.checksum
+  if not id or type(name) ~= "string" then return end
   if key and awardedRoll[key] then return end
+  local echo = TakeEcho(id, name, fromChat)
+  if echo then
+    if key then awardedRoll[key] = echo.roll end
+    return
+  end
   local r = FindAwardRoll(award, false)
+  recentAwards[#recentAwards + 1] = { id = id, name = name, at = GetTime(), chat = fromChat, roll = r }
   if not r then return end
   if key then awardedRoll[key] = r end
   SetWon(r, true)
+end
+
+local function OnAwarded(_, award)
+  if type(award) ~= "table" or not db then return end
+  HandleAward(award, false)
+end
+
+local ITEM_LINK = "|Hitem:(%d+)[^|]*|h%[.-%]|h"
+
+local function OnGroupChat(text, sender)
+  if not text or IsSecret(text) or IsSecret(sender) then return end
+  -- The raid icon in front can arrive as {rt3}, {diamond} or a texture, so only look for the name.
+  local first, last = text:find("Gargul : ", 1, true)
+  if not first or first > 100 then return end
+  local msg = text:sub(last + 1)
+
+  for _, pattern in ipairs(CHAT_STOP) do
+    if msg:find(pattern) then
+      if chatRollOff and chatRollOff.sender == sender then
+        chatRollOff.ends = math.min(chatRollOff.ends, GetTime() + CHAT_LEEWAY)
+      end
+      return
+    end
+  end
+
+  local id = tonumber(msg:match(ITEM_LINK))
+  if not id then return end
+  local plain = msg:gsub("|c[^|]*" .. ITEM_LINK .. "|r", "\1"):gsub(ITEM_LINK, "\1")
+
+  for _, pattern in ipairs(CHAT_START) do
+    if plain:find(pattern) then
+      local seconds = tonumber(plain:match("%d+")) or 30
+      chatRollOff = { itemID = id, SupportedRolls = DEFAULT_BRACKETS, sender = sender,
+                      ends = GetTime() + math.min(seconds, 600) + CHAT_LEEWAY }
+      lastSeen = { item = id, how = "raid chat", t = GetServerTime() }
+      return
+    end
+  end
+  for _, pattern in ipairs(CHAT_AWARD) do
+    local link, name = plain:match(pattern)
+    if link == "\1" and name ~= "" then
+      HandleAward({ itemID = id, awardedTo = name, timestamp = GetServerTime() }, true)
+      return
+    end
+  end
 end
 
 local function OnUnawarded(_, award)
@@ -583,6 +728,19 @@ local function HookGargul()
 end
 
 ---------------------------------------------------------------------------
+-- /gc status: is Gargul being picked up?
+function CC.PrintStatus()
+  local gargul = type(Gargul) == "table" and type(Gargul.RollOff) == "table"
+  Print(gargul and "Your own Gargul: found." or "Your own Gargul: not found. Using the loot master's chat messages instead.")
+  if lastSeen then
+    Print(string.format("Last Gargul roll-off seen: %s at %s, via %s.", (CC.ItemInfo(lastSeen.item)),
+      date("%H:%M:%S", lastSeen.t), lastSeen.how))
+  else
+    Print("No Gargul roll-off seen since you logged in.")
+  end
+end
+
+---------------------------------------------------------------------------
 -- Items: names and links load from the server the first time they're needed
 ---------------------------------------------------------------------------
 local itemRequested = {}
@@ -610,7 +768,7 @@ local function OnSystemMessage(msg)
   local r = { n = CC.FullName(name), v = tonumber(v), lo = tonumber(lo), hi = tonumber(hi), t = GetServerTime() }
   if not r.n or not r.v then return end
 
-  local rollOff = GargulRollOff()
+  local rollOff = CurrentRollOff()
   if rollOff then
     r.i = tonumber(rollOff.itemID)
     r.b = BracketFor(rollOff, r.lo, r.hi)
@@ -819,6 +977,8 @@ local function Slash(input)
     CC.UI.ShowItems()
   elseif cmd == "fun" then
     CC.UI.ShowFun()
+  elseif cmd == "status" then
+    CC.PrintStatus()
   elseif cmd == "sync" then
     CC.RequestSync(true)
   elseif cmd == "announce" then
@@ -846,6 +1006,7 @@ local function Slash(input)
     print("  /gc items - open the list of items people rolled on")
     print("  /gc fun - open the leaderboard for rolls outside Gargul")
     print("  /gc announce - post the top 5 to raid/party/guild chat (add 'score', 'wins' or 'fun' to choose which)")
+    print("  /gc status - check whether Gargul roll-offs are being picked up")
     print("  /gc sync - ask guildmates for all the rolls they have")
     print("  /gc min <n> - hide players with fewer than n rolls")
     print("  /gc guildonly - toggle recording only guild members (" .. OnOff(s.guildOnly) .. ")")
@@ -870,6 +1031,11 @@ ev:RegisterEvent("GUILD_ROSTER_UPDATE")
 ev:RegisterEvent("PLAYER_GUILD_UPDATE")
 ev:RegisterEvent("CHAT_MSG_SYSTEM")
 ev:RegisterEvent("CHAT_MSG_ADDON")
+local GROUP_CHAT = {}
+for _, kind in ipairs({ "RAID", "RAID_LEADER", "RAID_WARNING", "PARTY", "PARTY_LEADER", "INSTANCE_CHAT", "INSTANCE_CHAT_LEADER" }) do
+  GROUP_CHAT["CHAT_MSG_" .. kind] = true
+  ev:RegisterEvent("CHAT_MSG_" .. kind)
+end
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 
 ev:SetScript("OnEvent", function(_, event, ...)
@@ -900,5 +1066,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
     if db then OnSystemMessage(...) end
   elseif event == "CHAT_MSG_ADDON" then
     if db then OnAddonMessage(...) end
+  elseif GROUP_CHAT[event] then
+    if db then OnGroupChat(...) end
   end
 end)

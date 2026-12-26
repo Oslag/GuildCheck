@@ -39,7 +39,10 @@ Other commands:
 ## How item tracking works
 - While Gargul runs a roll-off, every `/roll` is saved with that item. When the item is awarded in Gargul, that
   player's roll is marked as won. Undoing or changing the award in Gargul updates it.
-- At least one person in the raid needs both Gargul and Guild Check. The rest get the item info from them.
+- It doesn't matter who runs the roll-off, and you don't need Gargul yourself. If your own Gargul doesn't report the
+  roll-off, the item and winner are read from the loot master's `Gargul :` messages in party or raid chat.
+  That needs Gargul's roll and award announcements turned on, which they are by default.
+- `/gc status` shows whether roll-offs are being picked up, and how.
 - **Average score** is on a 1-100 scale. Off-spec rolls (1-99) are stretched to the same scale so they count fairly.
 - Items handed out without the winner rolling don't count as wins.
 - Rolls recorded by versions without item tracking have no item attached, so they show under Fun rolls.
