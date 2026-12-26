@@ -4,6 +4,9 @@ Tracks what your guild rolls on, who wins it, and everyone's average score. Buil
 [Gargul](https://www.curseforge.com/wow/addons/gargul) master loot roll-offs. Plain `/roll`s for fun get their own separate tab.
 
 ## Install
+**[Get it on CurseForge](https://www.curseforge.com/projects/1906910)** - the easiest way, and the CurseForge app keeps it up to date.
+
+Or install it by hand:
 1. On this GitHub page, click the green **Code** button, then **Download ZIP**.
 2. Unzip it and open the `GuildCheck-main` folder. Inside is a folder called `GuildCheck`.
 3. Move that inner `GuildCheck` folder into the `Interface/AddOns/` folder of your WoW Forever install
