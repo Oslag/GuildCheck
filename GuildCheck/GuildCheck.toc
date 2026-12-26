@@ -2,7 +2,7 @@
 ## Title: |cff2ed1b2Guild Check|r
 ## Notes: Tracks everyone's rolls, what items they rolled on (via Gargul) and their average score, shared across your guild. Who's got the biggest numbers?
 ## Author: You & the boys
-## Version: 1.6.0
+## Version: 1.6.1
 ## OptionalDeps: Gargul
 ## X-Curse-Project-ID: 1906910
 ## SavedVariables: GuildCheckDB
