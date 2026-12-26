@@ -4,6 +4,7 @@
 ## Author: You & the boys
 ## Version: 1.6.0
 ## OptionalDeps: Gargul
+## X-Curse-Project-ID: 1906910
 ## SavedVariables: GuildCheckDB
 ## IconTexture: Interface\Icons\INV_Misc_Dice_02
 ## AddonCompartmentFunc: GuildCheck_OnAddonCompartmentClick
