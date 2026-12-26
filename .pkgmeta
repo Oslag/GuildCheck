@@ -1,0 +1,12 @@
+package-as: GuildCheck
+
+# The addon lives in its own subfolder so the GitHub zip works without renaming.
+move-folders:
+  GuildCheck/GuildCheck: GuildCheck
+
+ignore:
+  - README.md
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
