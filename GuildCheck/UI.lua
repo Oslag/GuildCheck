@@ -447,11 +447,12 @@ local function DrawBoard(data, cols, me, s)
     SetCell(c[1], i, ranked and MEDAL[i] or MUTED)
     SetCell(c[2], CC.DisplayName(e.name), ClassColor(e.name))
     SetScore(row, c[3], e.avg)
-    SetCell(c[4], e.count)
+    if e.count == 0 then SetCell(c[3], "-", MUTED) end -- won something, but no roll recorded
+    SetCount(c[4], e.count)
     SetCount(c[5], e.items)
     SetCount(c[6], e.won, GOOD)
-    SetCell(c[7], e.high)
-    SetCell(c[8], e.low)
+    SetCount(c[7], e.high)
+    SetCount(c[8], e.low)
     SetCount(c[9], e.hundreds, ORANGE)
     SetCount(c[10], e.ones, BAD)
   end
@@ -487,13 +488,14 @@ local function DrawItems(data, cols)
     local text, icon = ItemText(e.item)
     SetIcon(row, icon)
     SetCell(c[1], text)
-    SetCell(c[2], e.count)
-    SetCell(c[3], e.players)
+    SetCount(c[2], e.count)
+    SetCount(c[3], e.players)
     SetScore(row, c[4], e.avg)
-    SetCell(c[5], e.top)
+    if e.count == 0 then SetCell(c[4], "-", MUTED) end
+    SetCount(c[5], e.top)
     if e.winner then
       local more = e.wins > 1 and ("  +" .. (e.wins - 1)) or ""
-      SetCell(c[6], ColoredName(e.winner.n) .. "  " .. e.winner.v .. more, MUTED)
+      SetCell(c[6], ColoredName(e.winner.n) .. "  " .. (CC.NoRoll(e.winner) and "no roll" or e.winner.v) .. more, MUTED)
     else
       SetCell(c[6], "-", MUTED)
     end
@@ -512,8 +514,13 @@ local function DrawRolls(data, cols, me)
     else
       SetCell(c[3], "-", MUTED)
     end
-    SetCell(c[4], r.v, (r.v == r.hi and ORANGE) or (r.v == r.lo and BAD) or TEXT)
-    SetCell(c[5], r.b or (r.lo .. "-" .. r.hi), MUTED)
+    if CC.NoRoll(r) then
+      SetCell(c[4], "-", MUTED)
+      SetCell(c[5], "no roll", MUTED)
+    else
+      SetCell(c[4], r.v, (r.v == r.hi and ORANGE) or (r.v == r.lo and BAD) or TEXT)
+      SetCell(c[5], r.b or (r.lo .. "-" .. r.hi), MUTED)
+    end
     SetCell(c[6], CC.Won(r) and "WON" or "", GOOD)
   end
 end
@@ -549,6 +556,7 @@ function UI.Refresh()
   Caption(announceBtn, (fun and "Announce fun") or (s.sortKey == "won" and "Announce wins") or "Announce scores")
   filterCb:SetShown(fun)
   filterCb.mark:SetShown(s.standardOnly)
+  guildCb:SetShown(fun)
   guildCb.mark:SetShown(s.guildOnly)
 
   clearBtn:SetShown(filter ~= nil)
@@ -728,7 +736,7 @@ function UI.Create()
     CC.db.settings.standardOnly = not CC.db.settings.standardOnly
     UI.Refresh()
   end)
-  guildCb = FlatCheck(frame, "Record guild only", 130, function()
+  guildCb = FlatCheck(frame, "Fun rolls: guild only", 140, function()
     CC.db.settings.guildOnly = not CC.db.settings.guildOnly
     UI.Refresh()
   end)

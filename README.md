@@ -36,7 +36,8 @@ Other commands:
 - `/gc sync` - ask guildmates for the rolls they have
 - `/gc min 5` - hide players with fewer than 5 rolls
 - `/gc alerts` - toggle the winner message after your group does a fun roll-off
-- `/gc guildonly` - toggle recording rolls from people outside the guild
+- `/gc import` - fill in missed rolls and winners from your own Gargul award history, last 2 days (`/gc import 7` for a week)
+- `/gc guildonly` - toggle recording fun rolls from people outside the guild
 - `/gc reset` - wipe all data
 
 ## How item tracking works
@@ -45,9 +46,11 @@ Other commands:
 - It doesn't matter who runs the roll-off, and you don't need Gargul yourself. If your own Gargul doesn't report the
   roll-off, the item and winner are read from the loot master's `Gargul :` messages in party or raid chat.
   That needs Gargul's roll and award announcements turned on, which they are by default.
-- `/gc status` shows whether roll-offs are being picked up, and how.
+- `/gc status` shows whether roll-offs and awards are being picked up, how, and which rolls were skipped.
 - **Average score** is on a 1-100 scale. Off-spec rolls (1-99) are stretched to the same scale so they count fairly.
-- Items handed out without the winner rolling don't count as wins.
+- Roll-offs record everyone in the raid, guild or not. Only fun rolls can be limited to the guild.
+- Winners come from Gargul's award, its chat announcement, or the loot message when someone loots an item they just rolled on.
+- If someone gets an item without a recorded roll, it still counts as won and shows as "no roll". It never affects the average.
 - Rolls recorded by versions without item tracking have no item attached, so they show under Fun rolls.
 
 ## How sharing works
