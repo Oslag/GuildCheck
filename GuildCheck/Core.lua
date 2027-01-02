@@ -8,6 +8,7 @@ _G.GuildCheck = CC
 local PREFIX        = "GuildCheck"
 local MAX_ROLLS     = 20000  -- rolls kept in saved variables
 local DUPE_WINDOW   = 5      -- same player + value + range within this many seconds = same roll
+local NO_ROLL_WINDOW = 3600  -- a win without a roll: raiders can hear about it minutes apart, e.g. after a boss fight
 local SEND_INTERVAL = 1.1    -- seconds between addon messages (stays under Blizzard's throttle)
 local MAX_MSG       = 240    -- bytes per addon message
 local SYNC_CAP      = 400    -- most rolls sent in one sync answer
@@ -70,10 +71,25 @@ end
 
 local function Trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
+-- GetRealmName() still returns a server label on Forever, and some names arrive with it attached.
+local function IsServerLabel(s)
+  local label = (GetRealmName() or ""):gsub("[%s%-]", "")
+  return label ~= "" and s:gsub("[%s%-]", ""):lower() == label:lower()
+end
+
+-- The one way we write a name on Forever: "Ann-Oak" and "Ann-Oak-Label" are both "Ann Oak".
+local function StoredName(name)
+  name = Trim(name)
+  local before, after = name:match("^(.+)[%s%-]([^%s%-]+)$")
+  if before and IsServerLabel(after) then name = before end
+  if not name:find(" ", 1, true) then name = name:gsub("%-", " ", 1) end
+  return name
+end
+
 function CC.FullName(name)
   if not name or name == "" then return nil end
   if IS_FOREVER then
-    name = Trim(name)
+    name = StoredName(name)
     if name == "" then return nil end
     return name
   end
@@ -119,12 +135,29 @@ CC.ROLL_PATTERN = ROLL_PATTERN
 ---------------------------------------------------------------------------
 local function DupeKey(r) return NameKey(r.n) .. ":" .. r.v .. ":" .. r.lo .. ":" .. r.hi end
 
-local function FindDupe(r)
+-- Optional fields on a roll: i = item ID, b = bracket label ("MS"), w = winner marker.
+-- w only ever counts up: odd = won the item, even = award was undone. That way two
+-- guildies' copies can be merged by simply keeping the highest number.
+-- Three more stay on this computer and are never sent: c = Gargul's ID for the award that won it,
+-- u = a win we only heard about from a guildie or guessed from a loot message (the award itself may
+-- still reach us, and must then not be counted as a second win), and p = not sent to the guild yet.
+local function Won(r) return (r.w or 0) % 2 == 1 end
+CC.Won = Won
+
+-- Someone got an item without a roll we know of: stored with the item ID as value and range,
+-- which keeps it out of every average.
+local function NoRoll(r) return r.i ~= nil and r.lo == r.i and r.hi == r.i end
+CC.NoRoll = NoRoll
+
+-- The record we already have of this roll or win. Further copies of an item that someone won without
+-- rolling are told apart by their label (see AddWinWithoutRoll), not by their time.
+local function FindDupe(r, strict)
   local list = dupeIndex[DupeKey(r)]
-  if list then
-    for _, o in ipairs(list) do
-      if math.abs(o.t - r.t) <= DUPE_WINDOW then return o end
-    end
+  if not list then return end
+  local noRoll = NoRoll(r)
+  local window = noRoll and not strict and NO_ROLL_WINDOW or DUPE_WINDOW
+  for _, o in ipairs(list) do
+    if math.abs(o.t - r.t) <= window and (not noRoll or o.b == r.b) then return o end
   end
 end
 
@@ -135,9 +168,34 @@ local function Index(r)
   l[#l + 1] = r
 end
 
+-- Every roll by one person is stored under the same spelling, or they'd get two lines on the leaderboard.
+local spelling = {}  -- name as it arrived, or name key -> the spelling we store
+local function OneSpelling(name)
+  if not IS_FOREVER then return name end
+  if spelling[name] then return spelling[name] end
+  local full = CC.FullName(name) or name
+  local k = NameKey(full)
+  spelling[k] = spelling[k] or full
+  spelling[name] = spelling[k]
+  return spelling[k]
+end
+
+local Merge
+-- Also fixes names saved by older versions; two copies of a roll that turn out to be the same one are merged.
 local function RebuildIndex()
   wipe(dupeIndex)
-  for _, r in ipairs(db.rolls) do Index(r) end
+  local keep = {}
+  for _, r in ipairs(db.rolls) do
+    r.n = OneSpelling(r.n)
+    local same = FindDupe(r, true) -- strict: older versions didn't label further copies
+    if same then
+      if Merge(same, r) then same.u, same.c = same.u or r.u, same.c or r.c end
+    else
+      keep[#keep + 1] = r
+      Index(r)
+    end
+  end
+  db.rolls = keep
 end
 
 -- Bracket labels come from the loot master's settings; keep them short and wire-safe.
@@ -151,6 +209,7 @@ local function Valid(r)
   return type(r.n) == "string" and r.n ~= "" and not r.n:find("[,;\t]")
      and r.v and r.lo and r.hi and r.t
      and r.lo <= r.v and r.v <= r.hi and r.hi <= 1000000
+     and r.t <= GetServerTime() + 300 -- a roll from the future would stay on top forever
 end
 
 local function Prune()
@@ -166,19 +225,8 @@ function CC.NotifyChanged()
   if CC.UI and CC.UI.MarkDirty then CC.UI.MarkDirty() end
 end
 
--- Optional fields on a roll: i = item ID, b = bracket label ("MS"), w = winner marker.
--- w only ever counts up: odd = won the item, even = award was undone. That way two
--- guildies' copies can be merged by simply keeping the highest number.
-local function Won(r) return (r.w or 0) % 2 == 1 end
-CC.Won = Won
-
--- Someone got an item without a roll we know of: stored with the item ID as value and range,
--- which keeps it out of every average.
-local function NoRoll(r) return r.i ~= nil and r.lo == r.i and r.hi == r.i end
-CC.NoRoll = NoRoll
-
 -- Copy item info we lacked from r into o. Returns true if o learned something.
-local function Merge(o, r)
+function Merge(o, r)
   local changed = false
   if r.i and not o.i then o.i, changed = r.i, true end
   if r.i and r.i == o.i then
@@ -191,6 +239,7 @@ end
 -- Returns the stored record and whether it is new or gained information.
 local function AddRoll(r)
   if not Valid(r) then return nil, false end
+  r.n = OneSpelling(r.n)
   local existing = FindDupe(r)
   if existing then return existing, Merge(existing, r) end
   db.rolls[#db.rolls + 1] = r
@@ -234,7 +283,7 @@ end
 local function UnitFullName(unit)
   local first, last = UnitName(unit)
   if not first or IsSecret(first) or IsSecret(last) then return nil end
-  if IS_FOREVER and last and last ~= "" then return first .. " " .. last end
+  if IS_FOREVER and last and last ~= "" and not IsServerLabel(last) then return CC.FullName(first .. " " .. last) end
   return CC.FullName(first)
 end
 
@@ -360,6 +409,7 @@ function Pump()
   end
   if TrySend(item.msg) then
     table.remove(queue, 1)
+    for _, r in ipairs(item.rolls or {}) do r.p = nil end
     C_Timer.After(SEND_INTERVAL, Pump)
   else
     item.tries = item.tries + 1
@@ -368,8 +418,9 @@ function Pump()
   end
 end
 
-local function Enqueue(msg, front)
-  local item = { msg = msg, tries = 0 }
+-- rolls: the records that are known to the guild once this message is out
+local function Enqueue(msg, front, rolls)
+  local item = { msg = msg, tries = 0, rolls = rolls }
   if front then table.insert(queue, 1, item) else queue[#queue + 1] = item end
   if not pumping then
     pumping = true
@@ -388,17 +439,18 @@ end
 
 local function SendRolls(header, list, encode)
   encode = encode or Encode
-  local buf, len = {}, #header
+  local buf, len, done = {}, #header, {}
   for _, r in ipairs(list) do
     local e = encode(r)
     if #buf > 0 and len + 1 + #e > MAX_MSG then
-      Enqueue(header .. table.concat(buf, ";"))
-      buf, len = {}, #header
+      Enqueue(header .. table.concat(buf, ";"), false, done)
+      buf, len, done = {}, #header, {}
     end
     buf[#buf + 1] = e
     len = len + #e + 1
+    if encode == EncodeItemRoll or not r.i then done[#done + 1] = r end -- item rolls still follow in full
   end
-  if #buf > 0 then Enqueue(header .. table.concat(buf, ";")) end
+  if #buf > 0 then Enqueue(header .. table.concat(buf, ";"), false, done) end
 end
 
 local function SendItemRolls(header, list)
@@ -421,7 +473,8 @@ local function FlushLive()
   local plain, items = {}, {}
   for _, r in ipairs(pendingLive) do
     if not heard[r] and not NoRoll(r) then plain[#plain + 1] = r; heard[r] = true end
-    if r.i and not heardItem[r] then items[#items + 1] = r; heardItem[r] = true end
+    if r.i and not heardItem[r] then items[#items + 1] = r; heardItem[r] = true
+    elseif r.i or plain[#plain] ~= r then r.p = nil end -- a guildie was faster
   end
   wipe(pendingLive)
   if #plain > 0 then SendRolls("R\t", plain) end
@@ -429,6 +482,7 @@ local function FlushLive()
 end
 
 local function QueueLive(r)
+  r.p = true
   pendingLive[#pendingLive + 1] = r
   local delay = (r.n == myName) and 0.2 or (0.8 + math.random() * 2.5) -- the roller goes first
   if liveTimer then
@@ -444,20 +498,26 @@ end
 local syncAnsweredAt, itemsAnsweredAt, syncPending = {}, {}, {}
 local knowsItems = {}   -- guildies whose version understands item rolls
 
+-- Called at login, before new rolls come in: what we have ends here. Kept until a guildie answers, so
+-- that rolls you missed aren't forgotten when nobody was online to send them.
+local function RememberSyncPoint()
+  local latest = 0
+  for _, r in ipairs(db.rolls) do if r.t > latest then latest = r.t end end
+  local since = latest > 0 and latest - 6 * 3600 or 0
+  db.syncFrom = math.min(db.syncFrom or since, since)
+end
+
 function CC.RequestSync(full)
   if not IsInGuild() then Print("You're not in a guild, nothing to sync.") return end
-  local since = 0
-  if not full then
-    local latest = 0
-    for _, r in ipairs(db.rolls) do if r.t > latest then latest = r.t end end
-    if latest > 0 then since = latest - 6 * 3600 end
-  end
+  local since = not full and db.syncFrom or 0
   Enqueue("Q\t" .. since, true)
   Enqueue("V\t2", true) -- sent before the Q: "I understand item rolls"
   if full then Print("Asked the guild for their rolls. Anything new shows up within a minute or so.") end
 end
 
-local function AnswerSync(target, since)
+-- target is the name as it arrived: other versions of the addon look for that exact spelling.
+local function AnswerSync(wire, since)
+  local target = CC.FullName(wire)
   if syncPending[target] then return end
   syncPending[target] = true
   local asked = GetTime()
@@ -474,13 +534,13 @@ local function AnswerSync(target, since)
     table.sort(list, function(a, b) return a.t > b.t end)
     for i = #list, SYNC_CAP + 1, -1 do list[i] = nil end
     -- Items first: seeing that tells other guildies we're answering the whole request.
-    if sendItems then SendItemRolls("J\t" .. target .. "\t", list) end
+    if sendItems then SendItemRolls("J\t" .. wire .. "\t", list) end
     if sendPlain then
       local plain = {}
       for _, r in ipairs(list) do
         if not NoRoll(r) and not (r.i and sendItems and knowsItems[target]) then plain[#plain + 1] = r end
       end
-      SendRolls("S\t" .. target .. "\t", plain)
+      SendRolls("S\t" .. wire .. "\t", plain)
     end
   end)
 end
@@ -488,6 +548,7 @@ end
 local function OnAddonMessage(prefix, text, channel, sender)
   if prefix ~= PREFIX or channel ~= "GUILD" then return end
   if IsSecret(text) or IsSecret(sender) then return end
+  local wire = IS_FOREVER and sender and Trim(sender) or CC.FullName(sender)
   sender = CC.FullName(sender)
   if not sender or IsMe(sender) then return end
 
@@ -499,14 +560,16 @@ local function OnAddonMessage(prefix, text, channel, sender)
     if kind == "S" then
       local target
       target, payload = rest:match("^([^\t]*)\t(.*)$")
+      target = CC.FullName(target)
       if not target then return end
       syncAnsweredAt[target] = GetTime()
+      if IsMe(target) then db.syncFrom = nil end
     end
     local added = 0
     for entry in payload:gmatch("[^;]+") do
       local t, v, lo, hi, n = entry:match("^(%d+),(%d+),(%d+),(%d+),(.+)$")
       if t then
-        local r = { n = ResolveName(n), v = tonumber(v), lo = tonumber(lo), hi = tonumber(hi), t = tonumber(t) }
+        local r = { n = ResolveName(CC.FullName(n) or n), v = tonumber(v), lo = tonumber(lo), hi = tonumber(hi), t = tonumber(t) }
         local rec, changed = AddRoll(r)
         if rec then heard[rec] = true end
         if changed then added = added + 1 end
@@ -517,9 +580,11 @@ local function OnAddonMessage(prefix, text, channel, sender)
     if kind == "J" then
       local target
       target, rest = rest:match("^([^\t]*)\t(.*)$")
+      target = CC.FullName(target)
       if not target then return end
       itemsAnsweredAt[target] = GetTime()
       syncAnsweredAt[target] = GetTime()
+      if IsMe(target) then db.syncFrom = nil end
     end
     local id, payload = rest:match("^(%d+)\t(.*)$")
     id = tonumber(id)
@@ -528,13 +593,16 @@ local function OnAddonMessage(prefix, text, channel, sender)
     for entry in payload:gmatch("[^;]+") do
       local t, v, lo, hi, w, b, n = entry:match("^(%d+),(%d+),(%d+),(%d+),(%d+),([^,]*),(.+)$")
       if t then
-        local r = { n = ResolveName(n), v = tonumber(v), lo = tonumber(lo), hi = tonumber(hi), t = tonumber(t),
+        local r = { n = ResolveName(CC.FullName(n) or n), v = tonumber(v), lo = tonumber(lo), hi = tonumber(hi), t = tonumber(t),
                     i = id, b = CleanBracket(b) }
         if tonumber(w) > 0 then r.w = tonumber(w) end
+        local known = FindDupe(r)
+        local wasWon = known and Won(known)
         local rec, changed = AddRoll(r)
         if rec then
           heard[rec] = true
           if (r.w or 0) >= (rec.w or 0) then heardItem[rec] = true end
+          if changed and Won(rec) and not wasWon then rec.u = true end
         end
         if changed then added = added + 1 end
       end
@@ -544,7 +612,7 @@ local function OnAddonMessage(prefix, text, channel, sender)
     knowsItems[sender] = (tonumber(rest) or 0) >= 2
   elseif kind == "Q" then
     local since = tonumber(rest)
-    if since then AnswerSync(sender, since) end
+    if since then AnswerSync(wire, since) end
   end
 end
 
@@ -578,6 +646,8 @@ end
 
 local function TrackRound(r)
   if not db.settings.roundAlerts or not IsInGroup() then return end
+  local unit, _, unsure = FindInGroup(r.n)
+  if not unit and not unsure then return end -- someone nearby who isn't in your group
   if round and (round.lo ~= r.lo or round.hi ~= r.hi) then
     round.timer:Cancel()
     FinishRound()
@@ -632,6 +702,7 @@ local CHAT_AWARD = {
   "%s was awarded to %s for %s. Congrats!",
   "%s wurde an %s vergeben, für %s. Glückwunsch!",
   "%s 已分配给 %s，价格 %s。恭喜！",
+  "%s 已分配给 %s，花费 %s 积分。恭喜！",
   "%s se adjudicó a %s por %s. ¡Enhorabuena!",
   "%s a été attribué à %s pour %s. Félicitations !",
   "%s è stato assegnato a %s per %s. Complimenti!",
@@ -639,6 +710,7 @@ local CHAT_AWARD = {
   "%s foi entregue a %s por %s. Parabéns!",
   "%s достаётся %s за %s. Поздравляю!",
   "%s 分配給 %s，價格 %s。恭喜！",
+  "%s 分配給 %s，花費 %s 點。恭喜！",
   "%s was awarded to %s. Congrats!",
   "%s wurde an %s vergeben. Glückwunsch!",
   "%s 已分配给 %s。恭喜！",
@@ -702,11 +774,28 @@ local function Record(r)
 end
 
 local AWARD_WINDOW = 3600  -- an award belongs to a roll at most this many seconds older
+local SAME_ROLLOFF = 60    -- rolls by one player on one item this close together belong to the same roll-off
 local awardedRoll  = {}    -- Gargul award checksum -> roll record
+
+-- Saved with the roll, so that changing an award still finds the old winner after a /reload.
+local function LinkAward(key, r)
+  if not key or not r then return end
+  awardedRoll[key] = r
+  r.c = key
+end
+
+local function UnlinkAward(key)
+  local r = key and awardedRoll[key]
+  if not r then return nil end
+  awardedRoll[key] = nil
+  if r.c == key then r.c = nil end
+  return r
+end
 
 local function SetWon(r, won)
   if Won(r) == won then return end
   r.w = (r.w or 0) + 1
+  r.u = nil
   heardItem[r] = nil
   QueueLive(r)
   CC.NotifyChanged()
@@ -719,8 +808,18 @@ local function FindAwardRoll(award, won)
   local best
   for _, r in ipairs(db.rolls) do
     if r.i == id and Won(r) == won and (won or not NoRoll(r)) and r.t <= at + 60 and at - r.t <= AWARD_WINDOW and SamePlayer(r.n, name) then
-      if not best or r.t > best.t + 120 or (math.abs(r.t - best.t) <= 120 and r.v > best.v) then best = r end
+      if not best or r.t > best.t + SAME_ROLLOFF or (math.abs(r.t - best.t) <= SAME_ROLLOFF and r.v > best.v) then best = r end
     end
+  end
+  return best
+end
+
+-- Their latest win on this item that we only know second-hand. This award is most likely where it came from.
+local function FindHeardWin(id, name, at, noRoll)
+  local best
+  for _, r in ipairs(db.rolls) do
+    if r.u and r.i == id and Won(r) and NoRoll(r) == noRoll and r.t <= at + 60 and at - r.t <= AWARD_WINDOW and SamePlayer(r.n, name)
+      and (not best or r.t > best.t) then best = r end
   end
   return best
 end
@@ -769,52 +868,72 @@ end
 -- A win by someone whose roll we don't have.
 local function AddWinWithoutRoll(id, name, at)
   local r = { n = name, v = id, lo = id, hi = id, t = at, i = id, w = 1 }
-  -- Their roll already won one copy, so this is a second copy (see WinsWithoutRoll).
+  local copy = 1
   for _, o in ipairs(db.rolls) do
     if o.i == id and Won(o) and not NoRoll(o) and o.t <= at + 60 and at - o.t <= AWARD_WINDOW and SamePlayer(o.n, name) then
-      r.b = "extra"
+      copy = 2 -- their roll already won one (see WinsWithoutRoll)
       break
     end
   end
-  Record(r)
-  return FindDupe(r)
+  local same
+  repeat -- an undone win comes back; if it still stands, this is one more copy
+    r.b = copy > 1 and "extra" .. (copy > 2 and copy or "") or nil
+    same = FindDupe(r)
+    copy = copy + 1
+  until not same or not Won(same)
+  if same then SetWon(same, true) else Record(r) end
+  return same or FindDupe(r)
 end
 
-local function HandleAward(award, source)
+-- edited: the loot master changed the winner of an award we had already counted.
+local function HandleAward(award, source, edited)
   local id, name, key = tonumber(award.itemID), award.awardedTo, award.checksum
   if not id or type(name) ~= "string" or name:find("|", 1, true) then return end -- "||de||" = disenchanted
   if key and awardedRoll[key] then return end
   AddGargulRolls(award)
   local known = KnownAward(id, name, source)
   if known then
-    if key then awardedRoll[key] = known.roll end
+    if known.roll then known.roll.u = nil end
+    LinkAward(key, known.roll)
     return
   end
   -- We guessed a winner from a loot message, but the loot master gave it to someone else.
+  -- If the item has been rolled off again since, that's another copy and the guess still stands.
+  local lastRoll = 0
+  for _, o in ipairs(db.rolls) do if o.i == id and not NoRoll(o) and o.t > lastRoll then lastRoll = o.t end end
   for i = #recentAwards, 1, -1 do
     local a = recentAwards[i]
-    if a.id == id and a.roll and a.from.loot and not a.from.gargul and not a.from.chat then
+    if a.id == id and a.roll and a.from.loot and not a.from.gargul and not a.from.chat and lastRoll <= a.roll.t + SAME_ROLLOFF then
       SetWon(a.roll, false)
       table.remove(recentAwards, i)
     end
   end
 
   local at = tonumber(award.timestamp) or GetServerTime()
-  local r, how = FindAwardRoll(award, false), "marked as won"
-  if r then
+  local heardWin, roll = FindHeardWin(id, name, at, false), FindAwardRoll(award, false)
+  local r, how
+  if heardWin and not (roll and roll.t > heardWin.t + SAME_ROLLOFF) then -- unless they rolled on it again since
+    r, how = heardWin, "already marked as won"
+  elseif roll then
+    r, how = roll, "marked as won"
     SetWon(r, true)
-  elseif math.abs(GetServerTime() - at) <= FRESH then
+  else
+    r, how = FindHeardWin(id, name, GetServerTime(), true), "already marked as won"
+  end
+  if r then r.u = nil end
+  if not r and (edited or math.abs(GetServerTime() - at) <= FRESH) then
     local full = ResolveName(CC.FullName(name))
     local _, found, unsure = FindInGroup(full)
     if found or unsure or CC.IsGuildie(full, name) then
-      r, how = AddWinWithoutRoll(id, found or full, at), "added without a roll"
+      -- Gargul keeps the first award's time when the winner changes, which can be long ago.
+      r, how = AddWinWithoutRoll(id, found or full, edited and IsInGroup() and GetServerTime() or at), "added without a roll"
     else
       how = "ignored, not in your group or guild"
     end
   end
   lastAward = { item = id, name = name, t = at, how = how, source = source }
   recentAwards[#recentAwards + 1] = { id = id, name = name, at = GetTime(), from = { [source] = true }, roll = r }
-  if key and r then awardedRoll[key] = r end
+  LinkAward(key, r)
 end
 
 local function OnAwarded(_, award)
@@ -856,6 +975,7 @@ local function OnGroupChat(text, sender)
   for _, pattern in ipairs(CHAT_AWARD) do
     local link, name = plain:match(pattern)
     if link == "\1" and name ~= "" then
+      if chatRollOff and chatRollOff.itemID == id and chatRollOff.sender == sender then chatRollOff = nil end
       HandleAward({ itemID = id, awardedTo = name, timestamp = GetServerTime() }, "chat")
       return
     end
@@ -888,6 +1008,7 @@ local function OnLoot(msg)
   C_Timer.After(LOOT_DELAY, function()
     if Won(r) or KnownAward(id, name, "loot") or AwardedByGargul(id) then return end
     SetWon(r, true)
+    r.u = true
     lastAward = { item = id, name = name, t = at, how = "marked as won", source = "loot" }
     recentAwards[#recentAwards + 1] = { id = id, name = name, at = GetTime(), from = { loot = true }, roll = r }
   end)
@@ -895,9 +1016,7 @@ end
 
 local function OnUnawarded(_, award)
   if type(award) ~= "table" or not db then return end
-  local key = award.checksum
-  local r = (key and awardedRoll[key]) or FindAwardRoll(award, true)
-  if key then awardedRoll[key] = nil end
+  local r = UnlinkAward(award.checksum) or FindAwardRoll(award, true)
   if r then SetWon(r, false) end
 end
 
@@ -906,10 +1025,10 @@ local function OnAwardEdited(_, award)
   local old = award.checksum and awardedRoll[award.checksum]
   if old then
     if type(award.awardedTo) == "string" and SamePlayer(old.n, award.awardedTo) then return end
-    awardedRoll[award.checksum] = nil
+    UnlinkAward(award.checksum)
     SetWon(old, false)
   end
-  OnAwarded(nil, award)
+  HandleAward(award, "gargul", old ~= nil)
 end
 
 local function HookGargul()
@@ -940,8 +1059,9 @@ function CC.ImportGargul(days)
   for _, a in ipairs(awards) do AddGargulRolls(a) end
   for _, a in ipairs(awards) do
     local id, at = tonumber(a.itemID), tonumber(a.timestamp)
-    local won
-    for _, r in ipairs(db.rolls) do
+    local won = a.checksum and awardedRoll[a.checksum]
+    if won and (not Won(won) or claimed[won]) then won = nil end
+    for _, r in ipairs(won and {} or db.rolls) do
       if r.i == id and Won(r) and not claimed[r] and r.t <= at + 60 and at - r.t <= AWARD_WINDOW and SamePlayer(r.n, a.awardedTo) then
         won = r
         break
@@ -955,7 +1075,8 @@ function CC.ImportGargul(days)
     end
     if won then
       claimed[won] = true
-      if a.checksum then awardedRoll[a.checksum] = won end
+      won.u = nil
+      LinkAward(a.checksum, won)
     end
   end
   CC.NotifyChanged()
@@ -1098,12 +1219,12 @@ local function Cutoff()
   return p.secs and (GetServerTime() - p.secs) or 0
 end
 
+-- Item rolls count whatever the bracket (MS 1-100, OS 1-99, transmog 1-50, ...), except silly ranges like 1-2.
+local function GoodRange(r) return r.hi - r.lo >= 49 end
+
 -- Gargul roll-offs and fun rolls (every other /roll) are kept fully apart.
 local function Counts(r, fun)
-  if r.i then
-    -- Item rolls count whatever the bracket (MS 1-100, OS 1-99, ...), except silly ranges like 1-2.
-    return not fun and r.hi - r.lo >= 50
-  end
+  if r.i then return not fun and GoodRange(r) end
   return fun and r.hi > r.lo and (not db.settings.standardOnly or (r.lo == 1 and r.hi == 100)) or false
 end
 
@@ -1119,9 +1240,9 @@ local function WinsWithoutRoll(cutoff)
   end
   for _, r in ipairs(db.rolls) do
     if NoRoll(r) and Won(r) and r.t >= cutoff then
-      local list, covered = r.b ~= "extra" and real[NameKey(r.n) .. ":" .. r.i] or nil, nil
+      local list, covered = not (r.b and r.b:find("^extra")) and real[NameKey(r.n) .. ":" .. r.i] or nil, nil
       for i, o in ipairs(list or {}) do
-        if o.t <= r.t + 60 and r.t - o.t <= AWARD_WINDOW then covered = i break end
+        if o.t <= r.t + DUPE_WINDOW and r.t - o.t <= AWARD_WINDOW then covered = i break end -- rolls come before the award
       end
       if covered then table.remove(list, covered) else out[#out + 1] = r end
     end
@@ -1177,10 +1298,13 @@ function CC.GetBoard(sortKey, sortAsc, fun)
   local out = {}
   for _, e in ipairs(list) do
     e.avg = e.count > 0 and e.sum / e.count or 0
-    if e.count >= (s.minRolls or 1) or (e.count == 0 and e.won > 0) then out[#out + 1] = e end
+    -- Winners without a recorded roll only show as long as no minimum is set.
+    if e.count >= (s.minRolls or 1) or ((s.minRolls or 1) <= 1 and e.won > 0) then out[#out + 1] = e end
   end
   table.sort(out, function(a, b)
     local x, y = a[sortKey], b[sortKey]
+    -- No recorded roll means no score, which isn't the same as the worst score.
+    if (sortKey == "avg" or sortKey == "high" or sortKey == "low") and (a.count == 0) ~= (b.count == 0) then return b.count == 0 end
     if sortKey == "name" then x, y = x:lower(), y:lower() end
     if x ~= y then
       if sortAsc then return x < y else return x > y end
@@ -1196,7 +1320,7 @@ function CC.GetItems()
   local cutoff = Cutoff()
   local by, list = {}, {}
   for _, r in ipairs(db.rolls) do
-    if r.i and r.t >= cutoff and r.hi - r.lo >= 50 then
+    if r.i and r.t >= cutoff and GoodRange(r) then
       local e = by[r.i]
       if not e then
         e = { item = r.i, count = 0, sum = 0, top = 0, players = 0, wins = 0, last = 0, seen = {} }
@@ -1266,6 +1390,8 @@ function CC.Announce(what)
   local board = CC.GetBoard(byWins and "won" or "avg", false, fun)
   if byWins then
     for i = #board, 1, -1 do if board[i].won == 0 then table.remove(board, i) end end
+  else
+    for i = #board, 1, -1 do if board[i].count == 0 then table.remove(board, i) end end
   end
   if #board == 0 then Print("Nothing in this period to announce.") return end
   local chan
@@ -1393,12 +1519,18 @@ ev:SetScript("OnEvent", function(_, event, ...)
     db.settings.source = nil -- replaced by the Fun rolls tab
     CC.db = db
     RebuildIndex()
+    for _, r in ipairs(db.rolls) do if r.c then awardedRoll[r.c] = r end end
     C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
   elseif event == "PLAYER_LOGIN" then
     myName = UnitFullName("player")
+    RememberSyncPoint()
     RequestRoster()
     HookGargul()
-    C_Timer.After(15, function() if IsInGuild() then CC.RequestSync(false) end end)
+    C_Timer.After(15, function()
+      if not IsInGuild() then return end
+      CC.RequestSync(false)
+      for _, r in ipairs(db.rolls) do if r.p then QueueLive(r) end end -- you logged out before these were sent
+    end)
   elseif event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
     RefreshRoster()
     if db then RetryNotGuild() end
